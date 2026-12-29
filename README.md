@@ -9,14 +9,14 @@
 ## 먼저 확인할 항목(아래는 해당 팀의 설정값 예시)
 | 무엇 | 어디 | 우리 값 |
 | :--- | :--- | :--- |
-| 펜던트 TCP 이름·툴(무게) 이름 | `config/calibration/calibration_meta.yaml` | `GripperDA_v1` / `tool_weight` |
+| 펜던트 TCP 이름·툴(무게) 이름 | `config/calibration/calibration_meta.yaml` | `GrippedToolShort` / `ToolWeightShort` |
 | gohome 관절각 | `config/poses.yaml` | `[0, 0, 90, 0, 90, 0]` |
 | RG2 IP | 실행 인자 `--rg2-ip` 또는 환경변수 `RG2_HOST` | `192.168.1.1` |
 | 드라이버 서비스 접두어 | 실행 인자 `--srv` | `/dsr01/dsr_controller2` |
 | 좌표로 이동(posj) 관절 제한 | `ready2go_skills/nodes/jog_gui.py` 의 `J5_MAX, J3_MIN` | J5 ≤ 133°, J3 ≥ 10° (우리 셀 기준) |
 | ROS 도메인·DDS | 각자 터미널 환경 (`ROS_DOMAIN_ID`, `CYCLONEDDS_URI`) | 70, lo 전용 설정 |
 
-- 펜던트의 TCP·툴 이름이 yaml과 다르면 창 위에 빨간색이 표시되고 이동 버튼이 Dimmed됩니다. 펜던트 또는 yaml을 수정하세요. (창의 `이름 수정` 버튼 = 확인창 뒤 yaml 을 펜던트 값으로 저장)
+- 펜던트의 TCP·툴 이름이 yaml과 다르면 창 위에 빨간색이 표시되고 이동 버튼이 Dimmed됩니다. 펜던트 또는 yaml을 수정하세요. (창의 `TCP 관리 → 현재값을 조그에 저장` 버튼 = 확인창 뒤 yaml 을 펜던트 값으로 저장)
 - RG2 IP가 없으면 그리퍼 칸만 "RG2 IP 없음"으로 표시되고 나머지는 동작합니다.
 
 ## 필요한 항목
@@ -64,3 +64,28 @@ alias r2gjog='source /opt/ros/jazzy/setup.bash && source <두산 드라이버 �
 - Teleoperation(SpeedL), ServoL, TCP, Toolweight 추가 기능 개발 : 두산두보틱스 ROKEY 부트캠프 9기 백승민 
 - 출처: 저장소 `Jik-Kim/ready2go` (2026.10.09 기준, ecba10e), 강의 rokey_cobot2 jog 화면을 바탕으로 수정
 - 팀 프로젝트 [Jik-Kim/ready2go](https://github.com/Jik-Kim/ready2go)의 `ready2go_skills` 를 바탕으로 조그 창만 분리한 Repository<br>
+
+## ArmToEyes 포크 · TCP 관리
+
+기존 조그 창에서 **TCP 관리**를 연다. 시작과 창 열기 시 제어기의 활성 TCP와 툴 이름을 조회한다. 빈 이름과 조회 실패(?)는 구분한다. 창을 열거나 프로필을 선택하는 것만으로 제어기에 설정을 쓰지 않는다.
+
+**DART에서 불러오기**를 누르면 같은 작업공간의 `branches/system-interfaces` 조회 도구로 TCP와 Tool Weight 목록을 PC에 저장한다. 같은 이름으로 다른 값이 있으면 덮어쓸지 묻는다. 등록 목록을 읽을 수 없는 경우 기존 PC 목록은 유지한다. **다시 조회**는 현재 제어기 이름과 PC 목록을 갱신한다.
+
+TCP와 Tool Weight를 각각 고른 뒤 **조합 저장**으로 이름을 붙인다. **그리퍼 조합**에서 저장한 이름을 고르면 두 항목과 **툴도 변경**이 선택된다. **조합 삭제**는 이 PC의 조합만 지운다. 실제 장착과 두 이름을 확인한 뒤 적용한다.
+
+1. **다시 조회**로 제어기 이름과 조그가 기대하는 이름을 비교한다. **TCP 선택**에서 펜던트에 등록된 이름을 고르거나 직접 입력한다. 목록에는 `GripperDA_v1`, `GrippedToolShort`처럼 TCP 이름만 표시한다. XYZABC는 로컬 프로필에 기록한 플랜지 기준 mm, ZYZ 도 단위다. 펜던트에 등록된 실제 수치와 대조한다.
+2. 실제 장착에 맞는 툴로 바꿔야 하는 경우만 **툴도 변경**을 선택하고 등록 이름을 확인한다. 목록은 로컬 후보이며 장착을 자동 판별하지 않는다.
+3. 로봇 대기 상태에서 **제어기에 적용**을 확인한다. 변경이 없으면 모드를 바꾸지 않는다. 자동 모드였다면 수동으로 전환하고, 실제 수동 모드와 대기 상태를 확인한 뒤 변경할 이름만 TCP, 툴 순으로 적용한다. 각 요청 직후 제어기에서 두 이름을 다시 읽는다. 기본은 수동 유지다. **자동 모드로 복귀**를 선택한 경우에만 원래 자동 모드였고 두 이름 모두 조그 설정과 일치할 때 자동 복귀를 요청하고 재확인한다. 거부·시간 초과·불일치 시 다음 설정 요청과 자동 복귀를 시도하지 않는다. 일부만 적용될 수 있으므로 표시된 실제 모드와 이름을 확인한다.
+4. 제어기 설정이 실제 장착과 일치할 때만 **현재값을 조그에 저장**으로 로컬 YAML의 기대 이름을 갱신한다. 기존 이동 전 일치 검사와 정지 기능을 유지한다. 변경 전 입력한 동작 좌표는 새 TCP 기준으로 다시 확인한다.
+
+기본 파일은 `~/ArmToEyes/data/system-interfaces/calibration/camera_profiles.json`이다. 다른 위치는 `R2G_CAMERA_PROFILES`로 지정한다. 조그에서 카메라 보정 파일이나 그 활성 선택을 변경하지 않는다. 카메라 프로그램에서도 동일한 TCP 기준을 선택한다.
+
+ROS 서비스는 기존 제어기 접두어 아래의 `tcp/get_current_tcp`, `tcp/set_current_tcp`, `tool/get_current_tool`, `tool/set_current_tool`이다. 새 TCP 정의 생성과 툴 무게 수치 변경은 지원하지 않는다. 오프라인 검사는 `python3 -m pytest tests/test_tcp_profiles.py`로 실행한다.
+
+### TCP 거부 진단
+
+두산의 [TCP 선택](https://doosanrobotics.github.io/doosan-robotics-api-manual/GL013305/mode/common/tcp/set_tcp.html)과 [툴 선택](https://doosanrobotics.github.io/doosan-robotics-api-manual/GL013306/mode/common/tool/set_tool.html)은 수동 모드에서 등록된 이름을 사용한다. 대기 상태만으로는 수동 모드인지 알 수 없다. 12월 29일의 기존 조그 오류 기록에는 적용 시점의 모드가 빠져 있었다.
+
+- 두 이름이 비어 있으면 실제 장착과 일치하는 펜던트 등록값을 먼저 확인한다. TCP만 설정하면 툴은 빈 상태로 남는다.
+- 수동 모드에서도 거부되면 작업을 중단하고 펜던트의 등록 이름·알람과 조그 터미널의 요청 및 재조회 로그를 대조한다. 카메라 파일에 저장된 이름은 제어기 등록을 보장하지 않는다.
+- 조그에서 모드 및 이름 변경만 수행한다. 이 절차는 이동, 서보 켜기, 보호정지 해제 명령을 보내지 않는다.
