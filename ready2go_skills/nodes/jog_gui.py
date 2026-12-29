@@ -38,7 +38,9 @@ import tkinter as tk
 import traceback
 from pathlib import Path
 from tkinter import font as tkfont
-from tkinter import messagebox
+from tkinter import messagebox, ttk
+from ready2go_skills.core import tcp_profiles
+from dsr_msgs2.srv import SetCurrentTcp, SetCurrentTool
 
 import rclpy
 import yaml
@@ -151,6 +153,8 @@ class Robot:
                 "force": (GetToolForce, "aux_control/get_tool_force"),
                 "tcp": (GetCurrentTcp, "tcp/get_current_tcp"),
                 "tool": (GetCurrentTool, "tool/get_current_tool")}
+        self.srv = srv
+        self.setters = {}
         self.T = {k: v[0] for k, v in spec.items()}
         self.cli = {k: self.node.create_client(t, f"{srv}/{name}") for k, (t, name) in spec.items()}
         self.ctrl = (self.node.create_client(SetRobotControl, f"{srv}/system/set_robot_control")   # ready() 에 넣지 않음
@@ -271,9 +275,21 @@ class Robot:
         self.pub["speedl"].publish(SpeedlStream(vel=[float(v) for v in vel], acc=[float(acc), float(acc) / 2],
                                                 time=0.0))
 
+    def set_name(self, index, name):
+        kind, endpoint = ((SetCurrentTcp, "tcp/set_current_tcp"),
+                          (SetCurrentTool, "tool/set_current_tool"))[index]
+        if index not in self.setters:
+            self.setters[index] = self.node.create_client(kind, f"{self.srv}/{endpoint}")
+        client = self.setters[index]
+        if not client.wait_for_service(timeout_sec=0.5):
+            return None
+        future = client.call_async(kind.Request(name=name))
+        rclpy.spin_until_future_complete(self.node, future, timeout_sec=2.0)
+        return future.result() if future.done() else None
+
     def tool_names(self):
         tcp, tool = self.call("tcp"), self.call("tool")
-        return (tcp.info if tcp else "?", tool.info if tool else "?")
+        return (tcp.info if tcp and tcp.success else "?", tool.info if tool and tool.success else "?")
 
 
 class Gripper:
@@ -446,7 +462,7 @@ class App:
         self.banner_w = math.ceil(max(bf.measure(f"✔ 툴 정상 · {n}") for n in (*STATE.values(), "정렬 중", "꾹 누르는 중"))
                                   / bf.measure("0"))
         self.btn(row, "다시 확인", self.check_tool, font=("", 8)).pack(side="left", padx=4)
-        self.name_btn = self.btn(row, "이름 수정", self.edit_tool_names, font=("", 8))
+        self.name_btn = self.btn(row, "TCP 관리", self.manage_tcp, font=("", 8))
         self.name_btn.pack(side="left")
         tk.Frame(row, bg=C["line"], width=1, height=18).pack(side="left", padx=6)
         tk.Label(row, text="툴 힘", bg=C["panel"], font=("", 9, "bold")).pack(side="left")
@@ -715,7 +731,128 @@ class App:
         self.show_banner()
         for b in self.move_buttons:
             b.config(state="normal" if self.ok else "disabled")
-        self.name_btn.config(state="disabled" if self.ok else "normal")
+
+    def manage_tcp(self):
+        if getattr(self, "tcp_window", None) and self.tcp_window.winfo_exists():
+            self.tcp_window.lift()
+            return
+        win = self.tcp_window = tk.Toplevel(self.root)
+        win.title("TCP · 툴 관리")
+        win.transient(self.root)
+        win.bind("<Escape>", lambda e: self.stop_all())
+        win.bind("<space>", lambda e: self.stop_all() if not isinstance(e.widget, (ttk.Entry, ttk.Combobox)) else None)
+        panel = ttk.Frame(win, padding=16)
+        panel.pack(fill="both", expand=True)
+        panel.columnconfigure(1, weight=1)
+        current, expected, hint, status = [tk.StringVar() for _ in range(4)]
+        tcp = tk.StringVar(value=self.cfg["tcp"])
+        tool = tk.StringVar(value=self.cfg["tool"])
+        include = tk.BooleanVar(value=False)
+        rows = []
+        observed = None
+
+        def display(row, caption, variable):
+            ttk.Label(panel, text=caption).grid(row=row, column=0, sticky="w", padx=(0, 14), pady=6)
+            ttk.Label(panel, textvariable=variable, wraplength=475).grid(row=row, column=1, sticky="w")
+
+        display(0, "현재 제어기", current)
+        display(1, "조그 기대값", expected)
+        ttk.Separator(panel).grid(row=2, columnspan=2, sticky="ew", pady=8)
+        ttk.Label(panel, text="손목 프로필").grid(row=3, column=0, sticky="w")
+        choices = ttk.Combobox(panel, state="readonly", width=50)
+        choices.grid(row=3, column=1, sticky="ew")
+        display(4, "로컬 XYZABC", hint)
+        ttk.Label(panel, text="등록된 TCP 이름").grid(row=5, column=0, sticky="w")
+        ttk.Entry(panel, textvariable=tcp).grid(row=5, column=1, sticky="ew")
+        tool_entry = ttk.Combobox(panel, textvariable=tool, state="disabled",
+                                  values=list(dict.fromkeys([self.cfg["tool"], "ToolWeightShort"])))
+        tool_entry.grid(row=6, column=1, sticky="ew", pady=6)
+        ttk.Checkbutton(panel, text="툴도 변경", variable=include,
+                        command=lambda: tool_entry.configure(state="normal" if include.get() else "disabled")
+                        ).grid(row=6, column=0, sticky="w")
+        display(7, "결과", status)
+        actions = ttk.Frame(panel)
+        actions.grid(row=8, columnspan=2, pady=(10, 0))
+
+        def read():
+            nonlocal observed
+            self.check_tool()
+            if observed and observed[0] != self.tool_text[0]:
+                self.live["posx"] = None
+                for entry in self.axes[:6]:
+                    entry.dirty = False
+                    entry.config(bg="white")
+            observed = self.tool_text
+            current.set("TCP {}   /   툴 {}".format(*(v or "(빈 이름)" for v in observed)))
+            expected.set(f"TCP {self.cfg['tcp']}   /   툴 {self.cfg['tool']}")
+            status.set("이름 일치" if self.ok else "조회 실패" if "?" in observed else "이름 불일치 · 이동 막힘")
+
+        def choose(event=None):
+            idx = choices.current()
+            if idx >= 0:
+                row = rows[idx]
+                tcp.set(row["tcp_name"])
+                choices.current(idx)
+                values = row.get("tcp_mm_deg")
+                summary = "  ".join(f"{a} {v}" for a, v in zip("XYZABC", values)) if values else "미등록"
+                hint.set(summary + "  (mm, °) · 제어기 실측값 아님")
+
+        choices.bind("<<ComboboxSelected>>", choose)
+
+        def clear_hint(*_):
+            choices.set("")
+            hint.set("직접 입력한 이름은 펜던트 등록 정보를 확인하세요.")
+
+        tcp.trace_add("write", clear_hint)
+
+        def reload_profiles():
+            rows.clear()
+            choices.set("")
+            hint.set("로컬 파일이 없으면 등록 이름을 직접 입력하세요.")
+            try:
+                rows.extend(tcp_profiles.profiles().values())
+            except (OSError, ValueError, AttributeError, TypeError) as exc:
+                status.set(f"프로필 읽기 실패 · {exc}")
+            choices.configure(values=[f"{r.get('label','')}  ·  {r['tcp_name']}" for r in rows])
+
+        def apply():
+            target = tcp.get().strip()
+            weight = tool.get().strip() if include.get() else None
+            previous = observed
+            prompt = (f"제어기의 등록 이름을 변경합니다.\nTCP {previous[0]!r} → {target!r}\n"
+                      f"툴 {previous[1]!r} → {weight!r}\n" if weight is not None else
+                      f"제어기의 TCP를 {previous[0]!r} → {target!r}로 변경합니다. 툴은 유지합니다.\n")
+            if not messagebox.askokcancel("제어기에 적용", prompt +
+                    "실제 장착과 펜던트 등록값을 확인했나요? 조그 기대값은 별도로 저장합니다.", parent=win):
+                return
+            try:
+                if self.hold or self.pending or self.seq or self.rotating or self.servo_target is not None:
+                    raise RuntimeError("조그 동작이 진행 중입니다.")
+                tcp_profiles.apply_names(self.r, previous, target, weight)
+            except (RuntimeError, ValueError) as exc:
+                read()
+                status.set(str(exc))
+                self.r.node.get_logger().error(str(exc))
+                return
+            read()
+            if observed != (target, weight if weight is not None else previous[1]):
+                status.set("최종 재조회 불일치 · 제어기에서 실제 설정을 확인하세요.")
+            else:
+                status.set("적용 및 재조회 완료" + ("" if self.ok else " · 조그 기대값과 다릅니다."))
+                self.r.node.get_logger().info(f"TCP/tool readback {previous!r} -> {observed!r}")
+
+        def adopt():
+            self.edit_tool_names()
+            read()
+
+        def refresh():
+            read()
+            reload_profiles()
+
+        for title, fn in [("다시 조회", refresh), ("제어기에 적용", apply),
+                          ("현재값을 조그에 저장", adopt), ("닫기", win.destroy)]:
+            ttk.Button(actions, text=title, command=fn).pack(side="left", padx=4)
+        refresh()
 
     def edit_tool_names(self):
         self.check_tool()

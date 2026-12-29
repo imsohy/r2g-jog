@@ -16,7 +16,7 @@
 | 좌표로 이동(posj) 관절 제한 | `ready2go_skills/nodes/jog_gui.py` 의 `J5_MAX, J3_MIN` | J5 ≤ 133°, J3 ≥ 10° (우리 셀 기준) |
 | ROS 도메인·DDS | 각자 터미널 환경 (`ROS_DOMAIN_ID`, `CYCLONEDDS_URI`) | 70, lo 전용 설정 |
 
-- 펜던트의 TCP·툴 이름이 yaml과 다르면 창 위에 빨간색이 표시되고 이동 버튼이 Dimmed됩니다. 펜던트 또는 yaml을 수정하세요. (창의 `이름 수정` 버튼 = 확인창 뒤 yaml 을 펜던트 값으로 저장)
+- 펜던트의 TCP·툴 이름이 yaml과 다르면 창 위에 빨간색이 표시되고 이동 버튼이 Dimmed됩니다. 펜던트 또는 yaml을 수정하세요. (창의 `TCP 관리 → 현재값을 조그에 저장` 버튼 = 확인창 뒤 yaml 을 펜던트 값으로 저장)
 - RG2 IP가 없으면 그리퍼 칸만 "RG2 IP 없음"으로 표시되고 나머지는 동작합니다.
 
 ## 필요한 항목
@@ -64,3 +64,16 @@ alias r2gjog='source /opt/ros/jazzy/setup.bash && source <두산 드라이버 �
 - Teleoperation(SpeedL), ServoL, TCP, Toolweight 추가 기능 개발 : 두산두보틱스 ROKEY 부트캠프 9기 백승민 
 - 출처: 저장소 `Jik-Kim/ready2go` (2026.10.09 기준, ecba10e), 강의 rokey_cobot2 jog 화면을 바탕으로 수정
 - 팀 프로젝트 [Jik-Kim/ready2go](https://github.com/Jik-Kim/ready2go)의 `ready2go_skills` 를 바탕으로 조그 창만 분리한 Repository<br>
+
+## ArmToEyes 포크 · TCP 관리
+
+기존 조그 창에서 **TCP 관리**를 연다. 시작과 창 열기 시 제어기의 활성 TCP와 툴 이름을 조회한다. 빈 이름과 조회 실패(?)는 구분한다. 창을 열거나 프로필을 선택하는 것만으로 제어기에 설정을 쓰지 않는다.
+
+1. **다시 조회**로 제어기 이름과 조그가 기대하는 이름을 비교한다. 손목 프로필을 선택하거나 펜던트에 이미 등록된 TCP 이름을 입력한다. XYZABC는 로컬 프로필에 기록한 플랜지 기준 mm, ZYZ 도 단위다. 펜던트에 등록된 실제 수치와 대조한다.
+2. 실제 장착에 맞는 툴로 바꿔야 하는 경우만 **툴도 변경**을 선택하고 등록 이름을 확인한다. 목록은 로컬 후보이며 장착을 자동 판별하지 않는다.
+3. 로봇 대기 상태에서 **제어기에 적용**을 확인하면 이름이 바뀐 항목만 TCP, 툴 순으로 적용한다. 각 요청 직후 제어기에서 두 이름을 다시 읽는다. 거부·시간 초과·불일치 시 다음 요청을 보내지 않는다. 일부만 적용될 수 있으므로 실제 상태를 다시 조회한다. 자동 재시도나 복구는 하지 않는다.
+4. 제어기 설정이 실제 장착과 일치할 때만 **현재값을 조그에 저장**으로 로컬 YAML의 기대 이름을 갱신한다. 기존 이동 전 일치 검사와 정지 기능을 유지한다. 변경 전 입력한 동작 좌표는 새 TCP 기준으로 다시 확인한다.
+
+기본 파일은 `~/ArmToEyes/data/system-interfaces/calibration/camera_profiles.json`이다. 다른 위치는 `R2G_CAMERA_PROFILES`로 지정한다. 조그에서 카메라 보정 파일이나 그 활성 선택을 변경하지 않는다. 카메라 프로그램에서도 동일한 TCP 기준을 선택한다.
+
+ROS 서비스는 기존 제어기 접두어 아래의 `tcp/get_current_tcp`, `tcp/set_current_tcp`, `tool/get_current_tool`, `tool/set_current_tool`이다. 새 TCP 정의 생성과 툴 무게 수치 변경은 지원하지 않는다. 오프라인 검사는 `python3 -m pytest tests/test_tcp_profiles.py`로 실행한다.
